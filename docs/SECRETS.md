@@ -21,7 +21,8 @@ PaiVoice 网关（服务器）
 将真实值放在服务器部署环境的 `.env`、systemd `EnvironmentFile`、Docker/云平台 Secret 中；仓库仅保留 `.env.example` 的空变量名。
 
 ```dotenv
-PAIVOICE_ASR_PROVIDER=groq
+PAIVOICE_ASR_CHAIN=local,qwen,groq
+PAIVOICE_DASHSCOPE_API_KEY=replace-in-server-secret-store   # 千问转写、第二只耳朵
 PAIVOICE_TTS_PROVIDER=elevenlabs
 PAIVOICE_ASR_API_KEY=replace-in-server-secret-store
 PAIVOICE_TTS_API_KEY=replace-in-server-secret-store

@@ -21,9 +21,18 @@ function eventLine(e) {
     case 'call_dropped': return `[PaiVoice${id}] The line dropped. If they reconnect within ${Math.round(Number(e.resume_s) || 60)}s it is the same call; otherwise a call_end follows.`;
     case 'call_resumed': return `[PaiVoice${id}] They reconnected after ${Number(e.gap_s) || 0}s — same call, carry on.`;
     case 'call_end': return `[PaiVoice${id}] Call ended (${e.reason || 'hangup'}).`;
+    case 'ear': return e.text ? `[PaiVoice${id} · ear, late for turn ${String(e.turn_id || '').slice(0, 8)}] ${String(e.text).slice(0, 200)}` : null;
     case 'camera': return `[PaiVoice${id}] Camera ${e.on ? 'on' : 'off'}${e.source ? ` (${e.source})` : ''}.`;
     default: return e.text ? `[PaiVoice${id} · ${e.type || 'event'}] ${String(e.text).slice(0, 1200)}` : null;
   }
+}
+
+// How it sounded (docs/EARS.md): the second ear's one-line description, the prosody label + numbers.
+function hearing(t) {
+  const lines = [];
+  if (t.ear) lines.push(`Ear: ${String(t.ear).slice(0, 200)}`);
+  if (t.prosody && t.prosody.label) lines.push(`Tone: ${t.prosody.label}${t.prosody_line ? ` (${t.prosody_line})` : ''}`);
+  return lines.length ? `\n${lines.join('\n')}` : '';
 }
 
 function tmux(...args) { return spawnSync('tmux', args, { encoding: 'utf8', timeout: 5000 }); }
@@ -53,7 +62,7 @@ createServer(async (request, response) => {
       const transcript = String(body.transcript || '').trim();
       if (!turnId || !transcript) return json(response, 400, { error: 'turn_id and transcript are required' });
       const callback = `pai-voice-reply --turn-id ${turnId} --text "<your final reply>"`;
-      inject(`[PaiVoice call turn: ${turnId}]\n${transcript}\n\nWhen you have finished your reply, call:\n${callback}`);
+      inject(`[PaiVoice call turn: ${turnId}]\n${transcript}${hearing(body)}\n\nWhen you have finished your reply, call:\n${callback}`);
       const reply = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => { pending.delete(turnId); reject(new Error('terminal reply timeout')); }, 120000);
         pending.set(turnId, { resolve: (value) => { clearTimeout(timeout); resolve(value); } });

@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from vision import DIFF_THRESHOLD, Eyes
+import asr
+import ear
+import ears
 import numpy as np
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
@@ -30,17 +33,16 @@ SAMPLE_RATE = 16_000
 HOST = os.getenv("PAIVOICE_HOST", "127.0.0.1")
 PORT = int(os.getenv("PAIVOICE_PORT", "8780"))
 TOKEN = os.getenv("PAIVOICE_TOKEN", "")
-ASR_PROVIDER = os.getenv("PAIVOICE_ASR_PROVIDER", "mock")
 TTS_PROVIDER = os.getenv("PAIVOICE_TTS_PROVIDER", "mock")
-ASR_KEY = os.getenv("PAIVOICE_ASR_API_KEY") or os.getenv("GROQ_API_KEY", "")
 TTS_KEY = os.getenv("PAIVOICE_TTS_API_KEY") or os.getenv("ELEVENLABS_API_KEY", "")
-GROQ_MODEL = os.getenv("PAIVOICE_GROQ_ASR_MODEL", "whisper-large-v3-turbo")
 ELEVEN_VOICE = os.getenv("PAIVOICE_ELEVEN_VOICE_ID", "")
 ADAPTER_URL = os.getenv("PAIVOICE_ADAPTER_URL", "")
 ADAPTER_TOKEN = os.getenv("PAIVOICE_ADAPTER_TOKEN", "")
 MAX_TURN_SECONDS = int(os.getenv("PAIVOICE_MAX_TURN_SECONDS", "60"))
 # 断线接回：连接断了先不算挂，这么多秒内带着 call_session_id 连回来就接着同一通（手机切网络、锁屏常这样）
 RESUME_WINDOW = float(os.getenv("PAIVOICE_RESUME_SECONDS", "60"))
+# 耳朵（docs/EARS.md）：每句话除了字，再给回复端一份语气——韵律数字（本机算）、可选的「第二只耳朵」一句话描述
+EARS = os.getenv("PAIVOICE_EARS", "1") != "0"                      # 韵律数字，默认开（纯本机、几毫秒）
 
 
 def wav(pcm: bytes) -> bytes:
@@ -54,20 +56,9 @@ def wav(pcm: bytes) -> bytes:
 
 
 async def transcribe(http: aiohttp.ClientSession, pcm: bytes) -> str:
-    """Return text only. Provider errors are intentionally safe to show."""
-    if ASR_PROVIDER == "mock":
-        return ""
-    if ASR_PROVIDER != "groq" or not ASR_KEY:
-        raise RuntimeError("ASR provider is not configured")
-    form = aiohttp.FormData()
-    form.add_field("file", wav(pcm), filename="turn.wav", content_type="audio/wav")
-    form.add_field("model", GROQ_MODEL)
-    form.add_field("language", "zh")
-    headers = {"Authorization": f"Bearer {ASR_KEY}"}
-    async with http.post("https://api.groq.com/openai/v1/audio/transcriptions", data=form, headers=headers) as response:
-        if response.status != 200:
-            raise RuntimeError(f"ASR request failed ({response.status})")
-        return str((await response.json()).get("text", "")).strip()
+    """转写链见 asr.py（PAIVOICE_ASR_CHAIN，本地优先、云端兜底）。只回文字；出错信息可以给前端看，不带服务商正文。"""
+    text, _ = await asr.transcribe(http, pcm)
+    return text
 
 
 async def request_reply(http: aiohttp.ClientSession, turn: dict) -> str:
@@ -323,19 +314,56 @@ async def end_later(call: "Call") -> None:
         await end_call(call, None, "disconnected")
 
 
+async def ear_late(http: aiohttp.ClientSession, call: "Call", turn_id: str, task: asyncio.Task) -> None:
+    """第二只耳朵回来晚了：只有听出明显情绪 / 身体状态才单独递一条 ear 事件（同一个 turn_id），「平常」不递。"""
+    try:
+        desc = task.result()
+    except BaseException:  # noqa: BLE001
+        return
+    if not desc or call.ended or not ear.NOTABLE.search(desc):
+        return
+    await notify_adapter(http, {"type": "ear", "call_session_id": call.id, "turn_id": turn_id, "text": desc, "late": True})
+
+
 async def answer_turn(ws, call: Call, http: aiohttp.ClientSession, pcm: bytes, supplied_text: str = "") -> None:
     # 发给 call.ws 而不是 ws：这一轮还在想的时候断线接回了，回复要送到新连接上
     if not pcm and not supplied_text:
         await send(call.ws, {"type": "nothing_heard"})
         return
     turn_id = uuid.uuid4().hex
+    ear_task = None
     try:
+        t0 = time.monotonic()
+        # 第二只耳朵和转写同时开始听：电话里不能等转写完了再送，那样回复要多拖一秒多
+        if pcm and not supplied_text and ear.should_listen(len(pcm) / (SAMPLE_RATE * 2)):
+            ear_task = asyncio.create_task(ear.listen(http, pcm))
         transcript = supplied_text or await transcribe(http, pcm)
         if not transcript:
+            if ear_task:
+                ear_task.cancel()
             await send(call.ws, {"type": "nothing_heard"})
             return
         await send(call.ws, {"type": "transcript", "call_session_id": call.id, "turn_id": turn_id, "text": transcript})
         turn = {"call_session_id": call.id, "turn_id": turn_id, "transcript": transcript}
+        if pcm and EARS:
+            loop = asyncio.get_running_loop()
+            prosody = await loop.run_in_executor(None, ears.analyze, pcm, transcript)
+            turn["prosody"] = prosody                              # 数字 + label 一句话
+            turn["prosody_line"] = ears.numbers_line(prosody)      # 数字压成一行，给回复端对照
+            await send(call.ws, {"type": "prosody", "turn_id": turn_id, **prosody})
+        if ear_task is not None:
+            if ear.SKIP and ear.SKIP.search(transcript):
+                ear_task.cancel()
+            else:
+                try:
+                    desc = await asyncio.wait_for(asyncio.shield(ear_task), timeout=max(0.2, ear.WAIT - (time.monotonic() - t0)))
+                    if desc:
+                        turn["ear"] = desc
+                except (asyncio.TimeoutError, TimeoutError):
+                    # 没赶上：这句先递出去，耳朵回来了再单独补一条（只补听出明显情绪的）
+                    ear_task.add_done_callback(lambda task: asyncio.ensure_future(ear_late(http, call, turn_id, task)))
+                except Exception:  # noqa: BLE001  没听成就不写，照常递
+                    ear_task.cancel()
         if call.video and call.eyes.last_observation:
             turn["observation"] = call.eyes.last_observation      # 最近一次看到的画面，随这轮一起给回复端
         reply = await request_reply(http, turn)

@@ -28,6 +28,7 @@ createServer(async (req, res) => {
       const turnId = String(body.turn_id || ''); const transcript = String(body.transcript || '').trim();
       if (!turnId || !transcript) return json(res, 400, { error: 'turn_id and transcript are required' });
       write({ type: 'turn', turn_id: turnId, transcript, ...(body.observation ? { observation: body.observation } : {}),
+        ...(body.ear ? { ear: body.ear } : {}), ...(body.prosody ? { prosody: body.prosody, prosody_line: body.prosody_line } : {}),
         reply_with: `pai-voice-reply --turn-id ${turnId} --text "<your reply>"` });
       const reply = await new Promise((resolve, reject) => {
         const t = setTimeout(() => { pending.delete(turnId); reject(new Error('terminal reply timeout')); }, 120000);

@@ -1,0 +1,2 @@
+mlx-qwen3-asr     # Apple 芯片；第一次跑会下载模型权重（约 2GB）
+numpy>=1.26

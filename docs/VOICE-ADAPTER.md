@@ -10,6 +10,12 @@ interface VoiceAdapter {
     transcript: string;
     prosody?: Record<string, unknown>;
     observation?: string;        // 开着摄像头时：最近一次看到的画面描述
+    prosody?: {                  // 耳朵（docs/EARS.md）：这句话是怎么说的，本机算
+      pitch: number; pitch_trend: "rising" | "falling" | "flat"; energy: number;
+      pace: number; pauses: number; duration: number; hnr?: number; cpp?: number; label: string;
+    };
+    prosody_line?: string;       // 上面的数字压成一行
+    ear?: string;                // 第二只耳朵的一句话描述（开了且赶上了才有）
   }): AsyncIterable<{ type: 'text' | 'done' | 'error'; text?: string }>;
   cancel(turnId: string): Promise<void>;
   status(): Promise<{ ready: boolean; detail?: string }>;
@@ -85,6 +91,16 @@ interface VoiceAdapter {
 片子的原声这一版不听：网页端屏幕共享只传画面。片子自带字幕（含烧在画面里的硬字幕）就够跟上剧情。
 
 网页端：`call.enableVideo(facing)` / `call.disableVideo()` / `call.flipCamera()` / `call.setVideoMode('live'|'companion')`，`on.video(el)` 拿到预览用的 `<video>`（把这个元素本身挂进页面，同一路流不要再开第二个元素，iOS 会让第二个黑屏）。麦克风在挂断、连接断开、接通失败三条路上都会真正释放；静音是真停音轨（iOS 的指示灯只认这个）。
+
+## 耳朵（可选）
+
+每句话除了字，核心还会给一份「怎么说的」，细节见 [EARS.md](EARS.md)：
+
+| 方向 | 消息 | 说明 |
+| --- | --- | --- |
+| 核心 → 前端 | `{"type":"prosody","turn_id":…,"pitch":…,"label":…}` | 紧跟在 `transcript` 后面；前端可以不显示 |
+| 核心 → 适配器 | `turn.prosody` / `turn.prosody_line` / `turn.ear` | 随这一轮一起给 |
+| 核心 → 适配器 | `POST /event {"type":"ear","turn_id":…,"text":…,"late":true}` | 第二只耳朵没赶上这轮、且听出了明显情绪时补一条 |
 
 ## 适配器约束
 
