@@ -2,6 +2,11 @@
 
 **一个可自托管、可替换模型的实时语音通话底座。**
 
+<p align="center">
+  <img src="docs/images/poster-01-overview.jpg" width="49%" alt="语音通话更快更像人：优化思路" />
+  <img src="docs/images/poster-02-benchmark.jpg" width="49%" alt="真实通话实测" />
+</p>
+
 PaiVoice 让 PaiHome/PWA 成为统一的通话界面：负责收音、实时字幕、播放、打断和通话状态；模型、终端和语音服务都通过 Adapter 接入，而不是绑定某一个官方客户端。
 
 > 这不是“把某个官方客户端嵌进网页”。PaiVoice 是自己的前端和实时通话层；Claude、Codex、GPT、终端或本地模型只是可替换的回复端。
