@@ -48,8 +48,10 @@ registerProcessor('pcm-capture', PcmCapture);
 const MIC_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
 
 export class VoiceCall {
-  constructor({ url, video = false, on = {}, vad = {} } = {}) {
+  // token：核心设了 PAIVOICE_TOKEN 时要带（由你的网关 / 登录给这台设备发的会话口令，不要写死在前端代码里）
+  constructor({ url, token = '', video = false, on = {}, vad = {} } = {}) {
     this.url = url;
+    this.token = token;
     this.wantVideo = video;
     this.on = on;
     this.vad = Object.assign({
@@ -136,7 +138,7 @@ export class VoiceCall {
     }
 
     await this._connect();
-    this._send({ type: 'start', video: this.wantVideo, sample_rate: 16000 });
+    this._send({ type: 'start', token: this.token || undefined, video: this.wantVideo, sample_rate: 16000 });
     this._setMode('listening');
     if (this.video) this._startFrames();
   }
@@ -171,7 +173,7 @@ export class VoiceCall {
     while (!this._hungUp && Date.now() < deadline) {
       try {
         await this._connect();
-        this._send({ type: 'start', resume: this.callSessionId, video: !!this.video, sample_rate: 16000 });
+        this._send({ type: 'start', token: this.token || undefined, resume: this.callSessionId, video: !!this.video, sample_rate: 16000 });
         this._reconnecting = false;
         this._setMode('listening');
         this.emit('resumed');

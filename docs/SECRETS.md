@@ -28,6 +28,7 @@ PAIVOICE_ASR_API_KEY=replace-in-server-secret-store
 PAIVOICE_TTS_API_KEY=replace-in-server-secret-store
 ```
 
+- **核心端口的口令**：`PAIVOICE_TOKEN`（至少 32 位随机串）。核心只认先发 `start` 且口令对的连接，没过 `start` 的连接发任何别的消息（文字、音频、画面、挂断）都会被直接断开；监听本机以外的地址（`PAIVOICE_HOST` 不是 127.0.0.1 / ::1 / localhost）时不设口令就拒绝启动。网页端用 `new VoiceCall({ url, token })` 带上，口令由你的网关或登录发给设备，不要写死在前端代码里。
 - ASR、TTS、推理服务使用独立 Key；泄露或停用时可单独轮换。
 - 能限制额度、项目、来源或权限的 Key，一律开启限制。
 - 服务器上的 `.env` 只允许运行账户读取（例如 `chmod 600`）。

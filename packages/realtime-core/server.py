@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import io
 import json
 import os
@@ -33,6 +34,7 @@ SAMPLE_RATE = 16_000
 HOST = os.getenv("PAIVOICE_HOST", "127.0.0.1")
 PORT = int(os.getenv("PAIVOICE_PORT", "8780"))
 TOKEN = os.getenv("PAIVOICE_TOKEN", "")
+MAX_MESSAGE_BYTES = int(os.getenv("PAIVOICE_MAX_MESSAGE_BYTES", str(16 * 1024 * 1024)))   # 单条消息上限（音频块、画面帧都远小于这个）
 TTS_PROVIDER = os.getenv("PAIVOICE_TTS_PROVIDER", "mock")
 TTS_KEY = os.getenv("PAIVOICE_TTS_API_KEY") or os.getenv("ELEVENLABS_API_KEY", "")
 ELEVEN_VOICE = os.getenv("PAIVOICE_ELEVEN_VOICE_ID", "")
@@ -390,10 +392,16 @@ async def answer_turn(ws, call: Call, http: aiohttp.ClientSession, pcm: bytes, s
 async def session(ws) -> None:
     call = Call()
     explicit = False
+    authed = False
     async with aiohttp.ClientSession() as http:
         try:
             async for raw in ws:
+                # 没先过 start（验 PAIVOICE_TOKEN）的连接，除 start 以外什么都不收：音频、文字、画面、挂断一律断开，
+                # 免得有人不发 start、直接发 {"type":"text"} 就递进回复端的终端
                 if isinstance(raw, bytes):
+                    if not authed:
+                        await ws.close(code=4001, reason="start first")
+                        return
                     if call.active:
                         call.audio.extend(raw)
                     continue
@@ -402,10 +410,15 @@ async def session(ws) -> None:
                 except json.JSONDecodeError:
                     continue
                 kind = event.get("type")
+                if kind != "start" and not authed:
+                    await ws.close(code=4001, reason="start first")
+                    return
                 if kind == "start":
-                    if TOKEN and event.get("token") != TOKEN:
+                    if TOKEN and not hmac.compare_digest(str(event.get("token") or "").encode(), TOKEN.encode()):
                         await send(ws, {"type": "error", "error": "Unauthorized"})
+                        await ws.close(code=4003, reason="unauthorized")
                         return
+                    authed = True
                     old = CALLS.get(str(event.get("resume") or ""))
                     if old is not None and not old.ended:
                         # 断线接回：接着同一通，摄像头 / 屏幕共享 / 片名这些状态都在 old 上。
@@ -519,8 +532,14 @@ async def session(ws) -> None:
             # call.ws 已经是别的连接：被新连接接管了，什么都不做
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
 async def main() -> None:
-    async with serve(session, HOST, PORT, max_size=None):
+    # 监听本机以外的地址时必须设 PAIVOICE_TOKEN：不然谁连得上端口，谁就能往回复端的终端里递话
+    if HOST not in LOOPBACK and not TOKEN:
+        raise SystemExit(f"PAIVOICE_HOST={HOST} 不是本机地址，必须先设 PAIVOICE_TOKEN（至少 32 位随机串）再启动")
+    async with serve(session, HOST, PORT, max_size=MAX_MESSAGE_BYTES):
         print(f"PaiVoice listening on ws://{HOST}:{PORT}")
         await asyncio.Future()
 
