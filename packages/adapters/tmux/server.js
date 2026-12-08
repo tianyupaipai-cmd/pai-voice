@@ -32,6 +32,7 @@ function hearing(t) {
   const lines = [];
   if (t.ear) lines.push(`Ear: ${String(t.ear).slice(0, 200)}`);
   if (t.prosody && t.prosody.label) lines.push(`Tone: ${t.prosody.label}${t.prosody_line ? ` (${t.prosody_line})` : ''}`);
+  if (t.sleep) lines.push(`Sleep mode: ${String(t.sleep_note || 'they may be talking in their sleep').slice(0, 200)}`);
   return lines.length ? `\n${lines.join('\n')}` : '';
 }
 

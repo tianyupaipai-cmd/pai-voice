@@ -26,6 +26,7 @@ from vision import DIFF_THRESHOLD, Eyes
 import asr
 import ear
 import ears
+import sleep as sleepmode
 import numpy as np
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
@@ -170,6 +171,11 @@ class Call:
     watch_title: str = ""                     # 一起看电影：前端告诉的片名；空 = 普通屏幕共享
     interrupts: int = 0                       # 对方开口打断的次数：只停正在念的那句，排着的照念
     speak_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # 回复一句一句按顺序念，后到的不顶掉先到的
+    sleep: bool = False                       # 睡觉模式（sleep.py）：开着电话睡觉
+    sleep_since: float = 0.0
+    sleep_quiet_since: float = 0.0            # 上次「真开口」（单字、哼声不算）
+    asleep_sent: bool = False                 # 这段安静已经递过 asleep
+    sleep_task: object = None
 
     def companion_reset(self) -> None:
         self.comp = {"present": None, "absent_since": 0.0, "left_reported": False,
@@ -296,6 +302,8 @@ async def end_call(call: "Call", http: aiohttp.ClientSession | None, reason: str
     CALLS.pop(call.id, None)
     if call.end_task and call.end_task is not asyncio.current_task():
         call.end_task.cancel()
+    if call.sleep_task:
+        call.sleep_task.cancel()
     remove_eye_file()
     try:
         if http is not None and not http.closed:
@@ -325,6 +333,38 @@ async def ear_late(http: aiohttp.ClientSession, call: "Call", turn_id: str, task
     if not desc or call.ended or not ear.NOTABLE.search(desc):
         return
     await notify_adapter(http, {"type": "ear", "call_session_id": call.id, "turn_id": turn_id, "text": desc, "late": True})
+
+
+async def set_sleep(call: Call, http: aiohttp.ClientSession, on: bool, by: str) -> None:
+    """开 / 关睡觉模式：告诉前端和回复端；开着时后台盯安静，久了递一条 asleep。"""
+    if on == call.sleep:
+        return
+    call.sleep = on
+    call.sleep_since = time.time() if on else 0.0
+    call.sleep_quiet_since, call.asleep_sent = time.time(), False
+    if call.sleep_task:
+        call.sleep_task.cancel()
+        call.sleep_task = None
+    if on:
+        call.sleep_task = asyncio.create_task(sleep_watch(call, http))
+    await send(call.ws, {"type": "sleep", "on": on, "by": by})
+    await notify_adapter(http, {"type": "sleep", "call_session_id": call.id, "on": on, "by": by,
+                                "text": sleepmode.INTRO_ON if on else sleepmode.INTRO_OFF.get(by, "睡觉模式关了。")})
+
+
+async def sleep_watch(call: Call, http: aiohttp.ClientSession) -> None:
+    """睡觉模式里连续安静 ASLEEP_SECS 秒，递一条 asleep（这段安静只递一次）；挂不挂回复端自己定，这里不挂。"""
+    try:
+        while call.sleep and not call.ended:
+            await asyncio.sleep(30)
+            quiet = time.time() - call.sleep_quiet_since
+            if call.sleep and not call.asleep_sent and quiet >= sleepmode.ASLEEP_SECS:
+                call.asleep_sent = True
+                mins = int(quiet // 60)
+                await notify_adapter(http, {"type": "asleep", "call_session_id": call.id, "minutes": mins,
+                                            "text": f"睡觉模式里对方已经 {mins} 分钟没出声了，电话还开着。"})
+    except asyncio.CancelledError:
+        pass
 
 
 async def answer_turn(ws, call: Call, http: aiohttp.ClientSession, pcm: bytes, supplied_text: str = "") -> None:
@@ -368,6 +408,21 @@ async def answer_turn(ws, call: Call, http: aiohttp.ClientSession, pcm: bytes, s
                     ear_task.cancel()
         if call.video and call.eyes.last_observation:
             turn["observation"] = call.eyes.last_observation      # 最近一次看到的画面，随这轮一起给回复端
+        if call.sleep and pcm and not supplied_text:
+            # 睡觉模式（sleep.py）：宁可多递，也别吞真话。只记过滤了一轮、为什么，不记说了什么
+            energy = (turn.get("prosody") or {}).get("energy")
+            why = sleepmode.filter_reason(transcript, energy, turn.get("ear"))
+            if why:
+                print(f"[{call.id[:8]}] 睡觉模式：过滤一轮（{len(pcm) / (SAMPLE_RATE * 2):.1f} 秒，{why}）", flush=True)
+                await send(call.ws, {"type": "nothing_heard", "turn_id": turn_id, "sleep": True})
+                return
+            if not sleepmode.is_unclear(transcript):
+                call.sleep_quiet_since, call.asleep_sent = time.time(), False   # 真开口了，安静重新算
+            if sleepmode.wakes_up(transcript, turn.get("ear"), call.sleep_since):
+                await set_sleep(call, http, False, "morning")
+            else:
+                turn["sleep"] = True
+                turn["sleep_note"] = sleepmode.NOTE
         reply = await request_reply(http, turn)
         if not reply:
             return
@@ -436,7 +491,8 @@ async def session(ws) -> None:
                             except Exception:  # noqa: BLE001
                                 pass
                         await send(ws, {"type": "state", "call_session_id": call.id, "mode": "listening", "resumed": True,
-                                        "video": call.video, "video_mode": call.video_mode, "watch_title": call.watch_title})
+                                        "video": call.video, "video_mode": call.video_mode, "watch_title": call.watch_title,
+                                        "sleep": call.sleep})
                         await notify_adapter(http, {"type": "call_resumed", "call_session_id": call.id, "gap_s": gap})
                     else:
                         call.ws = ws
@@ -453,6 +509,8 @@ async def session(ws) -> None:
                 elif kind == "text":
                     await send(ws, {"type": "state", "mode": "thinking"})
                     asyncio.create_task(answer_turn(ws, call, http, b"", str(event.get("text", ""))))
+                elif kind == "sleep":
+                    await set_sleep(call, http, bool(event.get("on")), "client")
                 elif kind == "interrupt":
                     call.interrupts += 1
                     call.generation += 1

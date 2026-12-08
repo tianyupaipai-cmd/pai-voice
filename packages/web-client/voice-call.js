@@ -282,6 +282,13 @@ export class VoiceCall {
     this._send({ type: 'watch', title: this.watchTitle });
   }
 
+  /** 睡觉模式：开着电话睡觉。核心只把可能是真话的递给回复端（叫名字、在哭一定递，很轻的一两个字不递），
+   *  久不出声递一条 asleep；早上第一句完整的话自动关（会收到 sleep 事件，by: 'morning'）。见 docs/SLEEP.md。 */
+  setSleep(on = true) {
+    this.sleep = !!on;
+    this._send({ type: 'sleep', on: this.sleep });
+  }
+
   /** 只有电脑浏览器能共享屏幕；iPhone / iPad 的 Safari 没有 getDisplayMedia。 */
   static canShareScreen() {
     return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -415,7 +422,7 @@ export class VoiceCall {
     switch (msg.type) {
       case 'state':
         if (msg.call_session_id) this.callSessionId = msg.call_session_id;
-        if (msg.resumed) this.emit('resumedState', msg);   // 接回后核心那边的画面状态（video / video_mode / watch_title）
+        if (msg.resumed) { if ('sleep' in msg) this.sleep = !!msg.sleep; this.emit('resumedState', msg); }   // 接回后核心那边的状态（video / video_mode / watch_title / sleep）
         if (msg.tts) this.emit('info', msg);
         if (msg.mode) this._setMode(msg.mode === 'speaking' && !this.playing ? 'thinking' : msg.mode);
         break;
@@ -429,6 +436,7 @@ export class VoiceCall {
       case 'generation_end': this._flushSentence(msg.generation_id); this._pending.delete(msg.generation_id); break;
       case 'interrupted': this._stopPlayback(); this.emit('interrupted', msg); break;
       case 'nothing_heard': this.emit('nothingHeard', msg); break;
+      case 'sleep': this.sleep = !!msg.on; this.emit('sleep', msg); break;   // { on, by: 'client' | 'morning' }
       case 'observation': this.emit('observation', msg); break;   // 机看到的画面描述：前端可选择显示或只留事件
       case 'video': this.emit('videoState', msg); break;
       case 'video_mode': this.emit('videoMode', msg.mode); break;

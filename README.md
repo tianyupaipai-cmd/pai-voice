@@ -107,6 +107,7 @@ PaiVoice 不存在对所有人都正确的一组数值。以下都必须依据�
 - [`packages/realtime-core/server.py`](packages/realtime-core/server.py)：可运行的 WebSocket 通话核心；供应商可替换的 ASR、Adapter 与 TTS 管线。
 - [`packages/realtime-core/asr.py`](packages/realtime-core/asr.py)：转写链（本地优先、云端兜底），带本地模型「吐热词表」的拦截。
 - [`packages/realtime-core/ears.py`](packages/realtime-core/ears.py) / [`ear.py`](packages/realtime-core/ear.py)：耳朵——韵律数字（本机）、第二只耳朵（云端多模态）。
+- [`packages/realtime-core/sleep.py`](packages/realtime-core/sleep.py)：睡觉模式——开着电话睡觉时只递可能是真话的（叫名字、在哭一定递），久不出声递 `asleep`，早上第一句完整的话自动关。见 [docs/SLEEP.md](docs/SLEEP.md)。
 - [`packages/asr-local`](packages/asr-local)：本机转写小服务（Qwen3-ASR，MLX / Apple 芯片），也是任何本地模型要照着实现的接口。
 - [`packages/adapters/tmux`](packages/adapters/tmux)：把已转录的话安全粘贴给用户自己掌控的 tmux 窗口，并等待其 hook 回传回复的适配器。
 - [`packages/adapters/file`](packages/adapters/file)：不碰终端，把每句话和每个通话事件追加到一个收件文件，由 Agent 自己盯着（Monitor / `tail -F`）回复的适配器。
@@ -121,6 +122,8 @@ PaiVoice 不存在对所有人都正确的一组数值。以下都必须依据�
 两种接法的回复方式一样：`pai-voice-reply --turn-id … --text …`。通话事件（接通 `call_start`、断线 `call_dropped`、接回 `call_resumed`、挂断 `call_end`、摄像头、屏幕描述……）两种接法都会一条不少地交给 Agent：递进终端时每个事件贴一行，文件接法时写进同一个收件文件。
 
 对方连着说几句时：每句都会转写并各自递给回复端，不用等上一句回完；回来的话排队一句一句念完，后到的不会顶掉先到的。只有对方开口打断，才停下当时正在念的那一句。
+
+开着电话睡觉：[睡觉模式](docs/SLEEP.md)。原则是宁可多递、别吞真话：呼吸声和很轻的一两个字不递，叫名字、在哭的一定递，其余标上「可能在说梦话」交给回复端判断。核心不替你挂电话，久不出声只递一条 `asleep`。
 
 降低延迟的做法见 [docs/LATENCY.md](docs/LATENCY.md)（只写思路，不附实现）。
 语音合成怎么切句、情绪标签怎么带、按什么顺序合成才又快又省，见 [docs/TTS.md](docs/TTS.md)（同样只写建议）。
